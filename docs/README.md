@@ -15,7 +15,7 @@
 ## Bước 1 — Clone project
 
 ```bash
-git clone https://github.com/phuocthien2304/ARP-Spoofing-Dectection.git
+git clone https://github.com/phuocthien2304/ARP-Spoofing-Detection.git
 cd "arp-spoofing-detection"
 ```
 
@@ -59,7 +59,7 @@ ipconfig | findstr "VMnet1" -A 5
 ip addr show eth0
 ```
 
-> \*\*Lab mẫu:\*\* Windows=192.168.1.200 | Kali=192.168.1.50 | Gateway=192.168.1.1
+> \\\*\\\*Lab mẫu:\\\*\\\* Windows=192.168.1.200 | Kali=192.168.1.50 | Gateway=192.168.1.1
 
 \---
 
@@ -67,25 +67,25 @@ ip addr show eth0
 
 ```powershell
 cd models
-python ..\\src\\train\_models.py --csv ..\\data\\arp\_features.csv
+python ..\\\\src\\\\train\\\_models.py --csv ..\\\\data\\\\arp\\\_features.csv
 cd ..
 ```
 
-Kết quả — các file được tạo trong `models\\`:
+Kết quả — các file được tạo trong `models\\\\`:
 
 ```
-models\\
-├── model\_random\_forest.pkl
-├── model\_isolation\_forest.pkl
-├── model\_autoencoder.json
+models\\\\
+├── model\\\_random\\\_forest.pkl
+├── model\\\_isolation\\\_forest.pkl
+├── model\\\_autoencoder.json
 ├── scaler.pkl
-└── rule\_config.json
+└── rule\\\_config.json
 ```
 
 Verify:
 
 ```powershell
-python -c "import joblib; print(joblib.load('models/model\_random\_forest.pkl'))"
+python -c "import joblib; print(joblib.load('models/model\\\_random\\\_forest.pkl'))"
 ```
 
 \---
@@ -93,11 +93,11 @@ python -c "import joblib; print(joblib.load('models/model\_random\_forest.pkl'))
 ## Bước 6 — Chạy pipeline (Live mode)
 
 ```powershell
-python src\\pipeline\_v2.py `
+python src\\\\pipeline\\\_v2.py `
   --mode live `
   --iface "VMware Network Adapter VMnet1" `
   --models models `
-  --log logs\\live\_log.jsonl `
+  --log logs\\\\live\\\_log.jsonl `
   --step 5
 ```
 
@@ -106,11 +106,11 @@ python src\\pipeline\_v2.py `
 ## Bước 7 — Chạy pipeline (Replay mode — test với CSV)
 
 ```powershell
-python src\\pipeline\_v2.py `
+python src\\\\pipeline\\\_v2.py `
   --mode replay `
-  --csv data\\arp\_dataset\_raw.csv `
+  --csv data\\\\arp\\\_dataset\\\_raw.csv `
   --models models `
-  --log logs\\replay\_log.jsonl
+  --log logs\\\\replay\\\_log.jsonl
 ```
 
 \---
@@ -121,7 +121,7 @@ Mở terminal Kali, chạy 2 lệnh sau:
 
 ```bash
 # Bật IP forwarding
-echo 1 | sudo tee /proc/sys/net/ipv4/ip\_forward
+echo 1 | sudo tee /proc/sys/net/ipv4/ip\\\_forward
 
 # ARP Spoofing tấn công Windows
 sudo arpspoof -i eth0 -t 192.168.1.200 192.168.1.1
@@ -136,18 +136,18 @@ sudo arpspoof -i eth0 -t 192.168.1.200 192.168.1.1
 ```
 arp-spoofing-detection/
 ├── src/
-│   ├── pipeline\_v2.py          # Pipeline chính
-│   ├── train\_models.py         # Train 4 models
-│   ├── feature\_extractor.py    # Trích xuất 8 features
-│   └── arp\_ipmac\_table.py      # Theo dõi IP-MAC table
+│   ├── pipeline\\\_v2.py          # Pipeline chính
+│   ├── train\\\_models.py         # Train 4 models
+│   ├── feature\\\_extractor.py    # Trích xuất 8 features
+│   └── arp\\\_ipmac\\\_table.py      # Theo dõi IP-MAC table
 ├── models/
-│   ├── model\_random\_forest.pkl
-│   ├── model\_isolation\_forest.pkl
-│   ├── model\_autoencoder.json
-│   └── rule\_config.json
+│   ├── model\\\_random\\\_forest.pkl
+│   ├── model\\\_isolation\\\_forest.pkl
+│   ├── model\\\_autoencoder.json
+│   └── rule\\\_config.json
 ├── data/
-│   ├── arp\_dataset\_raw.csv     # 10,616 gói raw
-│   └── arp\_features.csv        # 213 windows × 8 features
+│   ├── arp\\\_dataset\\\_raw.csv     # 10,616 gói raw
+│   └── arp\\\_features.csv        # 213 windows × 8 features
 ├── logs/                       # Output JSONL logs
 └── requirements.txt
 ```
@@ -158,12 +158,12 @@ arp-spoofing-detection/
 
 |Model|File|Mô tả|
 |-|-|-|
-|Rule-Based|`rule\_config.json`|Kiểm tra 5 ngưỡng cứng|
-|Random Forest|`model\_random\_forest.pkl`|Classifier có giám sát|
-|Isolation Forest|`model\_isolation\_forest.pkl`|Phát hiện anomaly|
-|Autoencoder|`model\_autoencoder.json`|Neural network tái tạo|
+|Rule-Based|`rule\\\_config.json`|Kiểm tra 5 ngưỡng cứng|
+|Random Forest|`model\\\_random\\\_forest.pkl`|Classifier có giám sát|
+|Isolation Forest|`model\\\_isolation\\\_forest.pkl`|Phát hiện anomaly|
+|Autoencoder|`model\\\_autoencoder.json`|Neural network tái tạo|
 
-> \*\*Ngưỡng Ensemble:\*\* ≥ 3/4 votes → \*\*ATTACK\*\*
+> \\\*\\\*Ngưỡng Ensemble:\\\*\\\* ≥ 3/4 votes → \\\*\\\*ATTACK\\\*\\\*
 
 \---
 
@@ -184,13 +184,13 @@ arp-spoofing-detection/
 
 ## Troubleshooting
 
-**Lỗi: `invalid load key '\\x0f'` khi load pkl**
+**Lỗi: `invalid load key '\\\\x0f'` khi load pkl**
 
 ```powershell
-# Xóa file cũ và train lại từ thư mục models\\
+# Xóa file cũ và train lại từ thư mục models\\\\
 cd models
-del \*.pkl
-python ..\\src\\train\_models.py --csv ..\\data\\arp\_features.csv
+del \\\*.pkl
+python ..\\\\src\\\\train\\\_models.py --csv ..\\\\data\\\\arp\\\_features.csv
 ```
 
 **Lỗi: Scapy không sniff được**
@@ -200,7 +200,7 @@ python ..\\src\\train\_models.py --csv ..\\data\\arp\_features.csv
 * Kiểm tra tên interface đúng:
 
 ```powershell
-python -c "from scapy.arch.windows import get\_windows\_if\_list; \[print(i\['name']) for i in get\_windows\_if\_list()]"
+python -c "from scapy.arch.windows import get\\\_windows\\\_if\\\_list; \\\[print(i\\\['name']) for i in get\\\_windows\\\_if\\\_list()]"
 ```
 
 **Không thấy ARP traffic từ Kali**
