@@ -1,0 +1,6 @@
+Model,Precision,Recall,F1,FAR,AUC,Latency_ms,TP,FP,TN,FN
+Rule-Based,1.0,1.0,1.0,0.0,1.0,11.5,8,0,35,0
+Isolation Forest,0.0,0.0,0.0,0.0857,0.9036,34.6,0,3,32,8
+Random Forest,1.0,0.875,0.9333,0.0,1.0,29.0,7,0,35,1
+Autoencoder,0.7273,1.0,0.8421,0.0857,0.9964,56.9,8,3,32,0
+Ensemble,1.0,0.875,0.9333,0.0,1.0,61.3,7,0,35,1

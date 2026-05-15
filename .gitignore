@@ -1,0 +1,21 @@
+# Models lớn (tự train lại)
+models/*.pkl
+
+# Logs
+logs/
+
+# Data lớn
+data/*.pcap
+data/arp_dataset_raw.csv
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# VS Code
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
