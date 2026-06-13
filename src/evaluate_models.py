@@ -682,40 +682,39 @@ def resolve_timeline_csv(main_csv: str) -> str:
 
     Thứ tự ưu tiên:
       1. main_csv nếu đã có window_start
-      2. --timeline-csv nếu được truyền vào (xử lý trong main)
-      3. Tự động merge collected_normal.csv + collected_attack.csv
-         nằm cùng thư mục data/ với main_csv
+      2. arp_features.csv cùng thư mục (có window_start, label đầy đủ)
+      3. Merge collected_normal.csv + collected_attack.csv
       4. None nếu không tìm được
     """
+    data_dir = os.path.dirname(main_csv) or "data"
+
     df = pd.read_csv(main_csv, nrows=1)
     if "window_start" in df.columns:
         return main_csv
 
-    data_dir  = os.path.dirname(main_csv) or "data"
+    # arp_features.csv — file gốc có window_start
+    path_feat = os.path.join(data_dir, "arp_features.csv")
+    if os.path.exists(path_feat):
+        df2 = pd.read_csv(path_feat, nrows=1)
+        if "window_start" in df2.columns:
+            print(f"[INFO] Dùng {path_feat} cho chart_mac_timeline")
+            return path_feat
+
+    # Fallback: merge collected CSVs
     path_atk  = os.path.join(data_dir, "collected_attack.csv")
     path_norm = os.path.join(data_dir, "collected_normal.csv")
-
     parts = []
     if os.path.exists(path_norm):
         parts.append(pd.read_csv(path_norm))
     if os.path.exists(path_atk):
         parts.append(pd.read_csv(path_atk))
-
     if not parts:
         return None
 
-    merged = pd.concat(parts, ignore_index=True)
-
-    # Chuẩn hoá tên cột cho plot_mac_timeline
-    rename = {
-        "F3_unsolicited_reply_count": "F3_unsolicited_reply_count",  # already ok
-    }
-    merged = merged.rename(columns=rename)
-
+    merged   = pd.concat(parts, ignore_index=True)
     out_path = os.path.join(data_dir, "_timeline_merged.csv")
     merged.to_csv(out_path, index=False)
-    print(f"[INFO] Merge timeline CSV: {path_norm} + {path_atk} → {out_path} "
-          f"({len(merged)} rows)")
+    print(f"[INFO] Merge timeline CSV → {out_path} ({len(merged)} rows)")
     return out_path
 
 

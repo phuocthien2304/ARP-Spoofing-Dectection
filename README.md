@@ -185,7 +185,7 @@ ARP-Spoofing-Detection/
 │   ├── pipeline_v2.py          # Pipeline chính (3-thread: sniff→state→classify)
 │   ├── train_models.py         # Train 4 models
 │   ├── evaluate_models.py      # Đánh giá & so sánh models
-│   └── dashboard.py            # Dashboard hiển thị kết quả
+│   └── dashboard.py            # Dashboard Streamlit (tuỳ chọn)
 ├── tools/                      # Scripts tiện ích (không cần cho runtime)
 │   ├── feature_extractor.py
 │   ├── alert_logger.py
@@ -194,26 +194,30 @@ ARP-Spoofing-Detection/
 │   ├── pcap_extractor.py
 │   └── log_to_csv.py
 ├── models/
-│   ├── model_random_forest.pkl
-│   ├── model_isolation_forest.pkl
+│   ├── model_random_forest.pkl     # (gitignore — tự train lại)
+│   ├── model_isolation_forest.pkl  # (gitignore — tự train lại)
 │   ├── model_autoencoder.json
-│   ├── scaler.pkl
+│   ├── scaler.pkl                  # (gitignore — tự train lại)
 │   └── rule_config.json
 ├── data/
-│   ├── arp_dataset_raw.csv         # Raw ARP packets
+│   ├── arp_dataset_raw.csv         # Raw ARP packets (gitignore)
+│   ├── arp_features.csv            # 213 windows có window_start (timeline chart)
 │   ├── arp_features_merged.csv     # 656 windows × 8 features (train/eval)
-│   ├── collected_attack.csv        # Collected real attack data
-│   └── collected_normal.csv        # Collected real normal data
-├── results/                        # Kết quả đánh giá
-│   ├── evaluation_results.csv
-│   ├── model_comparison.csv
-│   └── autoencoder_errors.csv
-├── charts/                         # Biểu đồ so sánh
-├── logs/
-│   ├── live_detection_log.jsonl    # Log live detection
-│   └── real_data/                  # Dữ liệu thu thập thực
+│   ├── collected_attack.csv        # Windows thu thập từ lab — attack
+│   └── collected_normal.csv        # Windows thu thập từ lab — normal
+├── results/
+│   └── evaluation_results.csv      # Metrics 5 models
+├── charts/                         # 6 biểu đồ PNG
+│   ├── chart_roc_curves.png
+│   ├── chart_confusion_matrices.png
+│   ├── chart_feature_importance.png
+│   ├── chart_latency_boxplot.png
+│   ├── chart_mac_timeline.png
+│   └── chart_metrics_comparison.png
+├── logs/                           # (gitignore) — sinh ra khi chạy pipeline
 └── docs/
-    └── bao_cao.md                  # Báo cáo kỹ thuật chi tiết
+    ├── bao_cao.md
+    └── bao_cao.docx
 ```
 
 ---

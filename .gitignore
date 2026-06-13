@@ -7,6 +7,7 @@ logs/
 # Data lớn
 data/*.pcap
 data/arp_dataset_raw.csv
+data/_timeline_merged.csv
 
 # Python cache
 __pycache__/
