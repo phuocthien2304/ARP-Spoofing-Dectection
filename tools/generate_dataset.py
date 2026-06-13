@@ -278,7 +278,7 @@ def main():
                         help="Số gói normal (label=0), mặc định: 5000")
     parser.add_argument("--attack", type=int, default=2000,
                         help="Số gói attack (label=1), mặc định: 2000")
-    parser.add_argument("--output", type=str, default="arp_dataset_raw.csv",
+    parser.add_argument("--output", type=str, default="data/arp_dataset_raw.csv",
                         help="File CSV đầu ra")
     parser.add_argument("--seed",   type=int, default=42,
                         help="Random seed để tái lập kết quả")

@@ -158,7 +158,7 @@ def evaluate(name: str, y_true, y_pred, y_prob=None) -> dict:
 # 5.1 RULE-BASED BASELINE
 # ══════════════════════════════════════════════
 def train_rule_based(X_test_raw, y_test,
-                     X_train_raw, y_train) -> dict:
+                     X_train_raw, y_train, outdir: str = ".") -> dict:
     """
     Rule-Based với ngưỡng động:
         threshold = base × (1 + load_factor)
@@ -221,15 +221,17 @@ def train_rule_based(X_test_raw, y_test,
     # Lưu config
     rule_config = {
         "max_observed_rate": float(max_rate),
+        "dynamic_scale": 1.0,
         "base_thresholds": {
             "mac_change": 3, "unsolicited": 5,
             "unique_mac": 2, "gratuitous": 2,
             "reply_rate": 0.95
         }
     }
-    with open("rule_config.json", "w") as f:
+    rule_path = os.path.join(outdir, "rule_config.json")
+    with open(rule_path, "w") as f:
         json.dump(rule_config, f, indent=2)
-    print(f"  → Lưu config: rule_config.json")
+    print(f"  → Lưu config: {rule_path}")
     return result
 
 
@@ -237,7 +239,7 @@ def train_rule_based(X_test_raw, y_test,
 # 5.2 ISOLATION FOREST
 # ══════════════════════════════════════════════
 def train_isolation_forest(X_train_normal, X_test_scaled,
-                            y_test) -> dict:
+                            y_test, outdir: str = ".") -> dict:
     """
     Unsupervised — train chỉ trên normal traffic.
     Score âm → anomaly (attack), Score dương → normal.
@@ -270,8 +272,9 @@ def train_isolation_forest(X_train_normal, X_test_scaled,
     result = evaluate("Isolation Forest", y_test, preds, scores)
 
     # Lưu model
-    joblib.dump(iso, "model_isolation_forest.pkl")
-    print(f"  → Lưu model: model_isolation_forest.pkl")
+    iso_path = os.path.join(outdir, "model_isolation_forest.pkl")
+    joblib.dump(iso, iso_path)
+    print(f"  → Lưu model: {iso_path}")
     return result
 
 
@@ -279,7 +282,7 @@ def train_isolation_forest(X_train_normal, X_test_scaled,
 # 5.3 RANDOM FOREST
 # ══════════════════════════════════════════════
 def train_random_forest(X_train_bal, y_train_bal,
-                         X_test_scaled, y_test) -> dict:
+                         X_test_scaled, y_test, outdir: str = ".") -> dict:
     """
     Supervised — train với dataset có label (0/1).
     Dùng balanced dataset sau oversampling.
@@ -316,11 +319,13 @@ def train_random_forest(X_train_bal, y_train_bal,
         print(f"  {fname:<35} {imp:>8.4f}  {bar}")
 
     # Lưu model + feature importance
-    joblib.dump(rf, "model_random_forest.pkl")
+    rf_path  = os.path.join(outdir, "model_random_forest.pkl")
+    fi_path  = os.path.join(outdir, "feature_importance.csv")
+    joblib.dump(rf, rf_path)
     feat_imp_df = pd.DataFrame(feat_imp, columns=["feature", "importance"])
-    feat_imp_df.to_csv("feature_importance.csv", index=False)
-    print(f"\n  → Lưu model: model_random_forest.pkl")
-    print(f"  → Lưu importance: feature_importance.csv")
+    feat_imp_df.to_csv(fi_path, index=False)
+    print(f"\n  → Lưu model: {rf_path}")
+    print(f"  → Lưu importance: {fi_path}")
     return result
 
 
@@ -512,7 +517,7 @@ class NumpyAutoencoder:
 
 
 def train_autoencoder(X_train_normal, X_test_scaled,
-                       y_test) -> dict:
+                       y_test, outdir: str = ".") -> dict:
     """Train Autoencoder và đánh giá."""
     print(f"\n{CYAN}{'═'*55}")
     print(f"  5.4 AUTOENCODER (Deep Learning - NumPy)")
@@ -550,8 +555,10 @@ def train_autoencoder(X_train_normal, X_test_scaled,
     result = evaluate("Autoencoder", y_test, preds, scores)
 
     # Lưu model
-    ae.save("model_autoencoder.json")
-    print(f"  → Lưu model: model_autoencoder.json")
+    ae_path  = os.path.join(outdir, "model_autoencoder.json")
+    err_path = os.path.join(outdir, "autoencoder_errors.csv")
+    ae.save(ae_path)
+    print(f"  → Lưu model: {ae_path}")
 
     # Lưu reconstruction errors
     err_df = pd.DataFrame({
@@ -559,8 +566,8 @@ def train_autoencoder(X_train_normal, X_test_scaled,
         "label": y_test,
         "pred" : preds
     })
-    err_df.to_csv("autoencoder_errors.csv", index=False)
-    print(f"  → Lưu errors: autoencoder_errors.csv")
+    err_df.to_csv(err_path, index=False)
+    print(f"  → Lưu errors: {err_path}")
     return result
 
 
@@ -630,7 +637,7 @@ def train_ensemble(X_test_raw, X_test_scaled, y_test,
 # ══════════════════════════════════════════════
 # BẢNG TỔNG KẾT SO SÁNH
 # ══════════════════════════════════════════════
-def print_comparison_table(results: list):
+def print_comparison_table(results: list, outdir: str = "."):
     """In bảng so sánh tất cả models."""
     print(f"\n{BOLD}{'═'*70}")
     print(f"  BẢNG SO SÁNH KẾT QUẢ — TẤT CẢ MODELS")
@@ -649,8 +656,9 @@ def print_comparison_table(results: list):
     print(f"{'═'*70}")
 
     # Lưu bảng ra CSV
-    pd.DataFrame(results).to_csv("model_comparison.csv", index=False)
-    print(f"\n  → Lưu bảng: model_comparison.csv")
+    cmp_path = os.path.join(outdir, "model_comparison.csv")
+    pd.DataFrame(results).to_csv(cmp_path, index=False)
+    print(f"\n  → Lưu bảng: {cmp_path}")
 
 
 # ══════════════════════════════════════════════
@@ -660,9 +668,12 @@ def main():
     parser = argparse.ArgumentParser(
         description="Phần 5: Train tất cả model AI phát hiện ARP Spoofing"
     )
-    parser.add_argument("--csv", type=str, default="arp_features.csv",
+    parser.add_argument("--csv", type=str, default="data/arp_features.csv",
                         help="File CSV features từ Phần 3")
+    parser.add_argument("--outdir", type=str, default="models",
+                        help="Thư mục lưu models (mặc định: models/)")
     args = parser.parse_args()
+    os.makedirs(args.outdir, exist_ok=True)
 
     print(f"\n{BOLD}{'═'*55}")
     print(f"  PHẦN 5 — TRAINING AI MODELS")
@@ -674,35 +685,40 @@ def main():
      scaler, X_train_raw, X_test_raw) = load_and_prepare(args.csv)
 
     # Lưu scaler
-    joblib.dump(scaler, "scaler.pkl")
-    print(f"\n[INFO] Lưu scaler: scaler.pkl")
+    scaler_path = os.path.join(args.outdir, "scaler.pkl")
+    joblib.dump(scaler, scaler_path)
+    print(f"\n[INFO] Lưu scaler: {scaler_path}")
 
     results = []
 
     # ── 5.1 Rule-Based ──
-    r1 = train_rule_based(X_test_raw, y_test, X_train_raw, y_train)
+    r1 = train_rule_based(X_test_raw, y_test, X_train_raw, y_train,
+                          outdir=args.outdir)
     results.append(r1)
 
     # ── 5.2 Isolation Forest ──
-    r2 = train_isolation_forest(X_train_normal, X_test_scaled, y_test)
+    r2 = train_isolation_forest(X_train_normal, X_test_scaled, y_test,
+                                outdir=args.outdir)
     results.append(r2)
 
     # Load lại model để dùng cho ensemble
-    iso_model = joblib.load("model_isolation_forest.pkl")
+    iso_model = joblib.load(os.path.join(args.outdir, "model_isolation_forest.pkl"))
 
     # ── 5.3 Random Forest ──
     r3 = train_random_forest(X_train_bal, y_train_bal,
-                              X_test_scaled, y_test)
+                              X_test_scaled, y_test, outdir=args.outdir)
     results.append(r3)
-    rf_model = joblib.load("model_random_forest.pkl")
+    rf_model = joblib.load(os.path.join(args.outdir, "model_random_forest.pkl"))
 
     # ── 5.4 Autoencoder ──
-    r4 = train_autoencoder(X_train_normal, X_test_scaled, y_test)
+    r4 = train_autoencoder(X_train_normal, X_test_scaled, y_test,
+                           outdir=args.outdir)
     results.append(r4)
-    ae_model = NumpyAutoencoder.load("model_autoencoder.json")
+    ae_model = NumpyAutoencoder.load(
+        os.path.join(args.outdir, "model_autoencoder.json"))
 
     # Load rule config cho ensemble
-    with open("rule_config.json") as f:
+    with open(os.path.join(args.outdir, "rule_config.json")) as f:
         rule_config = json.load(f)
 
     # ── 5.5 Ensemble ──
@@ -711,7 +727,7 @@ def main():
     results.append(r5)
 
     # ── Bảng tổng kết ──
-    print_comparison_table(results)
+    print_comparison_table(results, outdir=args.outdir)
 
     print(f"\n{GREEN}{BOLD}✅ PHẦN 5 HOÀN THÀNH!{RESET}")
     print(f"\nCác file đã tạo ra:")
@@ -726,8 +742,9 @@ def main():
         "model_comparison.csv",
     ]
     for f in files:
-        exists = "✅" if os.path.exists(f) else "❌"
-        print(f"  {exists} {f}")
+        p = os.path.join(args.outdir, f)
+        exists = "✅" if os.path.exists(p) else "❌"
+        print(f"  {exists} {p}")
 
 
 if __name__ == "__main__":

@@ -121,11 +121,21 @@ st.markdown("""
 # ══════════════════════════════════════════════
 # LOAD DỮ LIỆU DEMO (từ log file hoặc giả lập)
 # ══════════════════════════════════════════════
-LOG_FILE = "arp_detection_log.jsonl"
+# Tìm log file theo thứ tự ưu tiên (pipeline_v2 → pipeline_v1 → root)
+_LOG_CANDIDATES = [
+    "logs/live_v2_log.jsonl",
+    "logs/arp_detection_log.jsonl",
+    "logs/live_detection_log.jsonl",
+    "arp_detection_log.jsonl",
+]
+LOG_FILE = next((p for p in _LOG_CANDIDATES if os.path.exists(p)),
+                _LOG_CANDIDATES[0])
 
 @st.cache_data(ttl=2)  # Cache 2 giây, tự refresh
 def load_log_data():
-    """Đọc file log JSON và trả về DataFrame."""
+    """Đọc file log JSON và trả về DataFrame.
+    Hỗ trợ cả pipeline v1 lẫn pipeline v2 log format.
+    """
     if not os.path.exists(LOG_FILE):
         return pd.DataFrame()
 
@@ -133,11 +143,37 @@ def load_log_data():
     with open(LOG_FILE, "r") as f:
         for line in f:
             line = line.strip()
-            if line:
-                try:
-                    records.append(json.loads(line))
-                except:
-                    pass
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+
+                # ── Normalize pipeline v2 → dashboard format ──
+                # v2 lưu verdict trong "ensemble": {"prediction": 0/1, ...}
+                # v1 lưu trực tiếp "final_verdict": 0/1
+                if "ensemble" in r and "final_verdict" not in r:
+                    r["final_verdict"] = int(r["ensemble"].get("prediction", 0))
+
+                # Đảm bảo luôn có final_verdict & ground_truth
+                if "final_verdict" not in r:
+                    r["final_verdict"] = 0
+                if "ground_truth" not in r:
+                    r["ground_truth"] = r["final_verdict"]
+
+                # ── Normalize model_scores keys (v2 → v1 naming) ──
+                # v2: "random_forest", "isolation_forest", "autoencoder"
+                # v1: "rf_proxy",      "statistical"
+                ms = r.get("model_scores", {})
+                if isinstance(ms, dict):
+                    if "random_forest"   in ms and "rf_proxy"    not in ms:
+                        ms["rf_proxy"]    = ms["random_forest"]
+                    if "isolation_forest" in ms and "statistical" not in ms:
+                        ms["statistical"] = ms["isolation_forest"]
+                    r["model_scores"] = ms
+
+                records.append(r)
+            except Exception:
+                pass
 
     if not records:
         return pd.DataFrame()
@@ -211,19 +247,58 @@ def generate_demo_data(n_normal=80, n_attack=20):
     return df
 
 
-def get_ipmac_table_demo():
-    """Bảng IP–MAC demo."""
-    return [
+_IPMAC_CANDIDATES = [
+    "logs/ipmac_state.json",
+    "logs/live_ipmac_state.json",
+]
+IPMAC_STATE_FILE = next((p for p in _IPMAC_CANDIDATES if os.path.exists(p)),
+                        _IPMAC_CANDIDATES[0])
+
+@st.cache_data(ttl=2)
+def get_ipmac_table():
+    """Đọc bảng IP–MAC từ ipmac_state.json do pipeline ghi.
+    Fallback về demo cứng nếu file chưa có."""
+    if os.path.exists(IPMAC_STATE_FILE):
+        try:
+            with open(IPMAC_STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            rows = []
+            for e in data.get("entries", []):
+                st_raw = e.get("status", "OK")
+                if st_raw == "ATTACK":
+                    icon = "🔴 ATTACK"
+                elif st_raw == "SUSPICIOUS":
+                    icon = "⚠️ SUSPICIOUS"
+                else:
+                    icon = "✅ OK"
+                rows.append({
+                    "IP"           : e["ip"],
+                    "MAC hiện tại" : e["mac_current"],
+                    "Tất cả MACs"  : ", ".join(e.get("macs_seen", [e["mac_current"]])),
+                    "Số MAC thấy"  : e["n_macs"],
+                    "Trạng thái"   : icon,
+                    "Lần cuối thấy": e.get("last_seen", "--"),
+                })
+            updated = data.get("updated_at", "")
+            return rows, updated
+        except Exception:
+            pass
+    # Fallback demo
+    demo = [
         {"IP": "192.168.1.1",   "MAC hiện tại": "00:50:56:c0:00:01",
+         "Tất cả MACs": "00:50:56:c0:00:01, 00:0c:29:37:db:ea",
          "Số MAC thấy": 2, "Trạng thái": "⚠️ SUSPICIOUS",
-         "Lần cuối thấy": "10:29:30"},
+         "Lần cuối thấy": "-- (demo)"},
         {"IP": "192.168.1.200", "MAC hiện tại": "00:50:56:c0:00:01",
+         "Tất cả MACs": "00:50:56:c0:00:01",
          "Số MAC thấy": 1, "Trạng thái": "✅ OK",
-         "Lần cuối thấy": "10:29:32"},
+         "Lần cuối thấy": "-- (demo)"},
         {"IP": "192.168.1.50",  "MAC hiện tại": "00:0c:29:37:db:ea",
+         "Tất cả MACs": "00:0c:29:37:db:ea",
          "Số MAC thấy": 1, "Trạng thái": "✅ OK",
-         "Lần cuối thấy": "10:29:28"},
+         "Lần cuối thấy": "-- (demo)"},
     ]
+    return demo, "(demo — chưa có ipmac_state.json)"
 
 
 # ══════════════════════════════════════════════
@@ -380,26 +455,36 @@ with col_alert:
 with col_ipmac:
     st.subheader("📋 IP–MAC Table hiện tại")
 
-    ipmac_data = get_ipmac_table_demo()
-    df_ipmac   = pd.DataFrame(ipmac_data)
+    ipmac_data, ipmac_updated = get_ipmac_table()
+    df_ipmac = pd.DataFrame(ipmac_data)
 
-    # Style bảng theo trạng thái
-    def style_ipmac(row):
-        if "SUSPICIOUS" in str(row["Trạng thái"]):
-            return ["background-color: #fff3cd"] * len(row)
-        return [""] * len(row)
+    is_live = os.path.exists(IPMAC_STATE_FILE)
+    if is_live:
+        st.caption(f"🟢 Live — cập nhật lúc {ipmac_updated}")
+    else:
+        st.caption("🟡 Demo — chạy pipeline để có dữ liệu thật")
 
-    st.dataframe(
-        df_ipmac.style.apply(style_ipmac, axis=1),
-        use_container_width=True,
-        hide_index=True,
-        height=220
-    )
+    try:
+        def style_ipmac(row):
+            s = str(row["Trạng thái"])
+            if "ATTACK" in s:
+                return ["background-color: #f8d7da"] * len(row)
+            if "SUSPICIOUS" in s:
+                return ["background-color: #fff3cd"] * len(row)
+            return [""] * len(row)
+        st.dataframe(
+            df_ipmac.style.apply(style_ipmac, axis=1),
+            use_container_width=True, hide_index=True, height=220
+        )
+    except Exception:
+        st.dataframe(df_ipmac, use_container_width=True,
+                     hide_index=True, height=220)
 
-    # Thêm thông tin chi tiết
-    suspicious_count = sum(1 for r in ipmac_data
-                           if "SUSPICIOUS" in r["Trạng thái"])
-    if suspicious_count > 0:
+    attack_count     = sum(1 for r in ipmac_data if "ATTACK"     in r["Trạng thái"])
+    suspicious_count = sum(1 for r in ipmac_data if "SUSPICIOUS" in r["Trạng thái"])
+    if attack_count > 0:
+        st.error(f"🔴 {attack_count} IP đang bị ARP Spoofing!")
+    elif suspicious_count > 0:
         st.warning(f"⚠️ {suspicious_count} IP có MAC thay đổi bất thường!")
     else:
         st.success("✅ Tất cả IP–MAC mapping bình thường")
@@ -471,7 +556,7 @@ if not df.empty:
     fig.update_yaxes(range=[0, 1.1], row=1, col=1)
     fig.update_yaxes(range=[0, 1.5], row=2, col=1)
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 # ══════════════════════════════════════════════
@@ -508,7 +593,7 @@ with col_feat:
                 margin=dict(l=10, r=10, t=40, b=10),
                 showlegend=False,
             )
-            st.plotly_chart(fig2, use_container_width=True)
+            st.plotly_chart(fig2, width="stretch")
 
 with col_hist:
     st.subheader("📅 Lịch sử Alert (24h)")
@@ -538,7 +623,7 @@ with col_hist:
             legend=dict(orientation="h", y=1.05),
             margin=dict(l=10, r=10, t=40, b=10),
         )
-        st.plotly_chart(fig3, use_container_width=True)
+        st.plotly_chart(fig3, width="stretch")
 
 
 # ══════════════════════════════════════════════
@@ -564,29 +649,34 @@ def highlight_best(s):
         is_max = s == s.max()
         return ["background-color: #d4edda; font-weight: bold"
                 if v else "" for v in is_max]
-    elif s.name == "FAR":
-        is_min = s == s.min()
-        return ["background-color: #d4edda; font-weight: bold"
-                if v else "" for v in is_min]
-    elif s.name == "Latency(ms)":
+    elif s.name in ["FAR", "Latency(ms)"]:
         is_min = s == s.min()
         return ["background-color: #d4edda; font-weight: bold"
                 if v else "" for v in is_min]
     return [""] * len(s)
 
-st.dataframe(
-    df_perf.style.apply(highlight_best).format({
-        "Precision"  : "{:.3f}",
-        "Recall"     : "{:.3f}",
-        "F1-Score"   : "{:.3f}",
-        "FAR"        : "{:.3f}",
-        "AUC"        : "{:.3f}",
-        "Latency(ms)": "{:.1f}",
-    }),
-    use_container_width=True,
-    hide_index=True,
-    height=220
-)
+# Format số thành chuỗi trước để tránh cần jinja2 khi không style
+fmt = {
+    "Precision"  : "{:.3f}",
+    "Recall"     : "{:.3f}",
+    "F1-Score"   : "{:.3f}",
+    "FAR"        : "{:.3f}",
+    "AUC"        : "{:.3f}",
+    "Latency(ms)": "{:.1f}",
+}
+try:
+    # Styling đầy đủ (yêu cầu jinja2)
+    st.dataframe(
+        df_perf.style.apply(highlight_best).format(fmt),
+        use_container_width=True, hide_index=True, height=220
+    )
+except Exception:
+    # Fallback: format số thủ công, không cần jinja2
+    df_perf_disp = df_perf.copy()
+    for col, f in fmt.items():
+        df_perf_disp[col] = df_perf_disp[col].map(f.format)
+    st.dataframe(df_perf_disp, use_container_width=True,
+                 hide_index=True, height=220)
 
 
 # ══════════════════════════════════════════════

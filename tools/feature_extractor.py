@@ -390,13 +390,13 @@ def main():
     parser = argparse.ArgumentParser(
         description="Phần 3: Trích xuất 8 features từ sliding window ARP"
     )
-    parser.add_argument("--csv",    type=str, default="arp_dataset_raw.csv",
+    parser.add_argument("--csv",    type=str, default="data/arp_dataset_raw.csv",
                         help="File CSV từ Phần 1")
     parser.add_argument("--window", type=float, default=10.0,
                         help="Kích thước sliding window (giây), mặc định: 10")
     parser.add_argument("--step",   type=int, default=50,
                         help="Trích xuất features mỗi N gói, mặc định: 50")
-    parser.add_argument("--output", type=str, default="arp_features.csv",
+    parser.add_argument("--output", type=str, default="data/arp_features.csv",
                         help="File CSV output chứa features")
     args = parser.parse_args()
 

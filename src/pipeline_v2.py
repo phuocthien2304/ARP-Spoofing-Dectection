@@ -33,7 +33,6 @@ Cách chạy:
 import argparse
 import json
 import os
-import pickle
 import joblib
 import queue
 import sys
@@ -98,7 +97,9 @@ class FeatureWindow:
     F6_time_delta_std       : float
     F7_gratuitous_arp_count : float
     F8_packet_rate          : float
-    window_label            : int = 0
+    window_label            : int   = 0
+    window_start            : float = 0.0
+    packet_count            : int   = 0
 
     def to_array(self) -> np.ndarray:
         """Chuyển 8 features thành numpy array theo đúng thứ tự train."""
@@ -155,8 +156,7 @@ class ModelLoader:
         scaler_path = os.path.join(self.models_dir, "scaler.pkl")
         if os.path.exists(scaler_path):
             try:
-                with open(scaler_path, "rb") as f:
-                    self.scaler = pickle.load(f)
+                self.scaler = joblib.load(scaler_path)
                 print(f"{GREEN}  [✓] scaler.pkl{RESET}")
             except Exception as e:
                 print(f"{YELLOW}  [!] scaler.pkl lỗi ({e}) → dùng raw features{RESET}")
@@ -247,11 +247,12 @@ class ModelLoader:
 class RealRuleBasedModel:
     """
     Rule-Based dùng rule_config.json (ngưỡng đã tối ưu).
-    Ngưỡng động: threshold = base × (1 + load_factor)
+    Ngưỡng động: threshold = base × (1 + load_factor × dynamic_scale)
     """
     def __init__(self, config: dict):
         self.config = config
         self.max_observed_rate = config.get("max_observed_rate", 50.0)
+        self.dynamic_scale = config.get("dynamic_scale", 1.0)
         self.base = config.get("base_thresholds", {
             "mac_change" : 1,
             "unsolicited": 3,
@@ -267,20 +268,22 @@ class RealRuleBasedModel:
                                      fw.F8_packet_rate, 1.0)
         load_factor = fw.F8_packet_rate / self.max_observed_rate
 
-        # Ngưỡng động
-        t_mac      = self.base["mac_change"]  * (1 + load_factor)
-        t_unsol    = self.base["unsolicited"] * (1 + load_factor)
-        t_gratuit  = self.base["gratuitous"]  * (1 + load_factor)
+        # Ngưỡng động: base × (1 + load_factor × dynamic_scale)
+        scale      = load_factor * self.dynamic_scale
+        t_mac      = self.base["mac_change"]  * (1 + scale)
+        t_unsol    = self.base["unsolicited"] * (1 + scale)
+        t_gratuit  = self.base["gratuitous"]  * (1 + scale)
 
         # Kiểm tra từng rule
         triggered   = 0
-        total_rules = 5
+        total_rules = 6
 
-        if fw.F1_mac_change_count     > t_mac      : triggered += 1
-        if fw.F3_unsolicited_reply    > t_unsol     : triggered += 1
-        if fw.F4_unique_mac_per_ip    >= self.base["unique_mac"]: triggered += 1
-        if fw.F7_gratuitous_arp_count > t_gratuit   : triggered += 1
-        if fw.F2_arp_reply_rate       >= self.base["reply_rate"]: triggered += 1
+        if fw.F1_mac_change_count     >= t_mac                   : triggered += 1
+        if fw.F3_unsolicited_reply    >= t_unsol                 : triggered += 1
+        if fw.F4_unique_mac_per_ip    >= self.base["unique_mac"] : triggered += 1
+        if fw.F7_gratuitous_arp_count >= t_gratuit               : triggered += 1
+        if fw.F2_arp_reply_rate       >= self.base["reply_rate"] : triggered += 1
+        if fw.F5_ip_mac_conflict_flag == 1                       : triggered += 1
 
         score      = triggered / total_rules
         prediction = 1 if triggered >= 2 else 0
@@ -313,13 +316,17 @@ class RealIsolationForest:
         self.loader = loader
 
     def predict(self, fw: FeatureWindow) -> Tuple[int, float]:
-        X      = self.loader.transform(fw)
-        result = int(self.model.predict(X)[0])    # -1 hoặc +1
-        # score_samples: khoảng [-0.5, 0], càng âm = càng anomalous
+        X         = self.loader.transform(fw)
         raw_score = float(self.model.score_samples(X)[0])
-        # Chuẩn hóa về [0, 1]: 0 = normal, 1 = anomaly
-        norm_score = max(0.0, min(1.0, (-raw_score - 0.0) / 0.5))
-        pred = 1 if result == -1 else 0
+        offset    = float(self.model.offset_)   # ngưỡng quyết định của sklearn
+        # Chuẩn hóa tương đối với offset_:
+        #   raw_score == offset  → norm = 0.5  (ranh giới)
+        #   raw_score << offset  → norm → 1.0  (rất bất thường)
+        #   raw_score >> offset  → norm → 0.0  (rất bình thường)
+        spread    = max(0.05, abs(offset) * 0.5)
+        norm_score = max(0.0, min(1.0, 0.5 + (offset - raw_score) / (2 * spread)))
+        # Hạ ngưỡng nhẹ (+0.05) để nhạy hơn trong môi trường VMware throttled
+        pred = 1 if raw_score < (offset + 0.05) else 0
         return pred, round(norm_score, 3)
 
 
@@ -382,14 +389,17 @@ def ensemble_vote(rule_pred: int, rf_pred: int,
     Returns: (final_prediction, vote_count)
     """
     votes = rule_pred + rf_pred + if_pred + ae_pred
-    return (1 if votes >= 3 else 0), votes
+    # Yêu cầu Rule phải vote ATTACK để tránh FP từ AE/IF quá nhạy
+    rule_required = rule_pred == 1
+    return (1 if (votes >= 3 and rule_required) else 0), votes
 
 
 # ══════════════════════════════════════════════
 # FEATURE EXTRACTION (giữ nguyên từ pipeline.py)
 # ══════════════════════════════════════════════
 def extract_features(window: List[ARPPacket],
-                     window_seconds: float = 10.0) -> Optional[FeatureWindow]:
+                     window_seconds: float = 10.0,
+                     known_macs: Optional[Dict[str, str]] = None) -> Optional[FeatureWindow]:
     """Trích xuất 8 features từ sliding window."""
     if len(window) < 2:
         return None
@@ -402,7 +412,8 @@ def extract_features(window: List[ARPPacket],
     replies = [p for p in window if p.opcode == 2]
 
     # F1: mac_change_count
-    local_mac: Dict[str, str] = {}
+    # Seed với MAC đã biết trước đó (baseline trước tấn công)
+    local_mac: Dict[str, str] = dict(known_macs) if known_macs else {}
     mac_changes = 0
     for p in window:
         if p.sender_ip not in ("0.0.0.0", "") and \
@@ -424,7 +435,11 @@ def extract_features(window: List[ARPPacket],
             unsolicited += 1
 
     # F4: unique_mac_per_ip
+    # Seed ip_macs với known_macs để phát hiện conflict dù window chỉ thấy MAC giả
     ip_macs: Dict[str, set] = defaultdict(set)
+    if known_macs:
+        for ip, mac in known_macs.items():
+            ip_macs[ip].add(mac)
     for p in window:
         if p.sender_ip not in ("0.0.0.0", ""):
             ip_macs[p.sender_ip].add(p.sender_mac)
@@ -458,8 +473,10 @@ def extract_features(window: List[ARPPacket],
         F5_ip_mac_conflict_flag = conflict,
         F6_time_delta_std       = round(td_std, 6),
         F7_gratuitous_arp_count = gratuitous,
-        F8_packet_rate          = round(pkt_rate, 4),
+        F8_packet_rate          = round(min(pkt_rate, 200.0), 4),  # cap artifact
         window_label            = window_label,
+        window_start            = t_start,
+        packet_count            = total,
     )
 
 
@@ -478,7 +495,10 @@ class ARPDetectionPipelineV2:
                  models_dir    : str   = "models",
                  log_path      : str   = "logs/live_v2_log.jsonl",
                  window_seconds: float = 10.0,
-                 step_packets  : int   = 20):
+                 step_packets  : int   = 20,
+                 collect_csv   : str   = "",
+                 force_label   : int   = -1,
+                 replay_mode   : bool  = False):
 
         # ── Load models ──
         self.loader = ModelLoader(models_dir)
@@ -505,7 +525,7 @@ class ARPDetectionPipelineV2:
 
         # ── Queue & threading ──
         self.packet_queue  = queue.Queue(maxsize=1000)
-        self.feature_queue = queue.Queue(maxsize=200)
+        self.feature_queue = queue.Queue(maxsize=20)
         self.stop_event    = threading.Event()
 
         # ── Config ──
@@ -535,6 +555,34 @@ class ARPDetectionPipelineV2:
         # ── Window counter (để in status) ──
         self.window_counter = 0
 
+        # ── IP–MAC state file (cho dashboard) ──
+        log_dir = os.path.dirname(log_path) or "."
+        self.ipmac_state_path = os.path.join(log_dir, "ipmac_state.json")
+        self.ipmac_lock = threading.Lock()
+
+        # ── Thu thập dataset ──
+        self.collect_csv   = collect_csv
+        self.force_label   = force_label   # -1=tự động, 0=NORMAL, 1=ATTACK
+        self.collect_file  = None
+        self.collect_writer = None
+        if collect_csv:
+            import csv as _csv
+            exists = os.path.exists(collect_csv)
+            os.makedirs(os.path.dirname(collect_csv), exist_ok=True) \
+                if os.path.dirname(collect_csv) else None
+            self.collect_file   = open(collect_csv, "a", newline="", encoding="utf-8")
+            self.collect_writer = _csv.writer(self.collect_file)
+            if not exists:
+                self.collect_writer.writerow([
+                    "window_start", "window_end", "window_duration_s", "packet_count",
+                    "F1_mac_change_count", "F2_arp_reply_rate",
+                    "F3_unsolicited_reply_count", "F4_unique_mac_per_ip",
+                    "F5_ip_mac_conflict_flag", "F6_time_delta_std",
+                    "F7_gratuitous_arp_count", "F8_packet_rate",
+                    "label", "attack_ratio",
+                ])
+
+        self.replay_mode = replay_mode
         print(f"{CYAN}[PIPELINE v2] Khởi tạo xong{RESET}")
         print(f"  Window   : {window_seconds}s")
         print(f"  Step     : {step_packets} gói/window")
@@ -634,40 +682,106 @@ class ARPDetectionPipelineV2:
         print(f"{YELLOW}[SNIFFER] Replay xong.{RESET}")
 
     # ──────────────────────────────────────────
+    # GHI IP–MAC STATE RA FILE (cho dashboard)
+    # ──────────────────────────────────────────
+    def _write_ipmac_state(self,
+                           ip_mac_baseline: Dict[str, str],
+                           ip_macs_seen   : Dict[str, set],
+                           last_seen      : Dict[str, float]):
+        """Ghi trạng thái IP–MAC ra ipmac_state.json để dashboard đọc."""
+        now = time.time()
+        entries = []
+        for ip, mac in ip_mac_baseline.items():
+            seen_macs = list(ip_macs_seen.get(ip, {mac}))
+            n_macs    = len(seen_macs)
+            ls        = last_seen.get(ip, now)
+            status    = "ATTACK" if n_macs >= 2 else \
+                        ("SUSPICIOUS" if n_macs > 1 else "OK")
+            entries.append({
+                "ip"          : ip,
+                "mac_current" : mac,
+                "macs_seen"   : seen_macs,
+                "n_macs"      : n_macs,
+                "status"      : status,
+                "last_seen_ts": round(ls, 3),
+                "last_seen"   : datetime.fromtimestamp(ls).strftime("%H:%M:%S"),
+            })
+        # Sắp xếp: suspicious/attack lên đầu
+        entries.sort(key=lambda x: x["n_macs"], reverse=True)
+        payload = {
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "entries"   : entries,
+        }
+        with self.ipmac_lock:
+            try:
+                tmp = self.ipmac_state_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, ensure_ascii=False)
+                os.replace(tmp, self.ipmac_state_path)
+            except Exception:
+                pass
+
+    # ──────────────────────────────────────────
     # THREAD 2: STATE UPDATER
     # ──────────────────────────────────────────
     def thread_state_updater(self):
         print(f"{GREEN}[UPDATER] Bắt đầu.{RESET}")
 
-        window    : deque = deque()
-        pkt_count : int   = 0
-        ip_mac_table : Dict[str, str] = {}
+        window            : deque              = deque()
+        pkt_count         : int                = 0
+        ip_mac_baseline   : Dict[str, str]     = {}
+        ip_macs_seen      : Dict[str, set]     = defaultdict(set)  # ip → set of MACs ever seen
+        last_seen         : Dict[str, float]   = {}                 # ip → last packet timestamp
+        last_extract_time : float              = time.time()
+        last_ipmac_write  : float              = 0.0
+        # Force tính features sau tối đa window/2 giây (tối thiểu 3s, tối đa 10s)
+        max_idle_seconds : float = max(3.0, min(10.0, self.window_seconds / 2))
 
         while not self.stop_event.is_set():
             try:
                 pkt = self.packet_queue.get(timeout=1.0)
             except queue.Empty:
+                # Không có gói mới — kiểm tra time-based trigger
+                if window and (time.time() - last_extract_time) >= max_idle_seconds:
+                    fw = extract_features(list(window), self.window_seconds,
+                                          known_macs=ip_mac_baseline)
+                    if fw:
+                        try:
+                            self.feature_queue.put_nowait(fw)
+                            with self.stats_lock:
+                                self.stats["total_windows"] += 1
+                        except queue.Full:
+                            pass
+                    last_extract_time = time.time()
                 continue
 
             # Sentinel → sniffer xong
             if pkt is None:
                 if window:
-                    fw = extract_features(list(window), self.window_seconds)
+                    fw = extract_features(list(window), self.window_seconds,
+                                          known_macs=ip_mac_baseline)
                     if fw:
                         self.feature_queue.put(fw)
+                # Ghi state lần cuối trước khi dừng
+                self._write_ipmac_state(ip_mac_baseline, ip_macs_seen, last_seen)
                 self.feature_queue.put(None)
                 break
 
-            # Theo dõi thay đổi MAC để tính latency
+            # Ghi MAC đầu tiên thấy (baseline trước tấn công)
             ip  = pkt.sender_ip
             mac = pkt.sender_mac
             if ip not in ("0.0.0.0", "") and \
                mac not in ("00:00:00:00:00:00", ""):
-                if ip in ip_mac_table and ip_mac_table[ip] != mac:
+                ip_macs_seen[ip].add(mac)
+                last_seen[ip] = pkt.timestamp
+                if ip not in ip_mac_baseline:
+                    ip_mac_baseline[ip] = mac
+                elif ip_mac_baseline[ip] != mac:
+                    pkt.label = 1                      # MAC conflict → đánh dấu attack
+                    ip_mac_baseline[ip] = mac          # cập nhật MAC mới nhất
                     with self.anomaly_lock:
                         if self.first_anomaly_time is None:
                             self.first_anomaly_time = pkt.timestamp
-                ip_mac_table[ip] = mac
 
             # Sliding window
             window.append(pkt)
@@ -677,9 +791,12 @@ class ARPDetectionPipelineV2:
                   (pkt.timestamp - window[0].timestamp) > self.window_seconds:
                 window.popleft()
 
-            # Trích xuất features mỗi step_packets gói
-            if pkt_count % self.step_packets == 0:
-                fw = extract_features(list(window), self.window_seconds)
+            # Trích xuất features: mỗi step_packets gói HOẶC mỗi max_idle_seconds giây
+            now = time.time()
+            if (pkt_count % self.step_packets == 0) or \
+               (now - last_extract_time >= max_idle_seconds):
+                fw = extract_features(list(window), self.window_seconds,
+                                      known_macs=ip_mac_baseline)
                 if fw:
                     try:
                         self.feature_queue.put_nowait(fw)
@@ -687,6 +804,12 @@ class ARPDetectionPipelineV2:
                             self.stats["total_windows"] += 1
                     except queue.Full:
                         pass
+                last_extract_time = now
+
+            # Ghi ipmac_state.json mỗi 2 giây
+            if now - last_ipmac_write >= 2.0:
+                self._write_ipmac_state(ip_mac_baseline, ip_macs_seen, last_seen)
+                last_ipmac_write = now
 
         print(f"{YELLOW}[UPDATER] Dừng.{RESET}")
 
@@ -704,6 +827,12 @@ class ARPDetectionPipelineV2:
 
             if fw is None:
                 break
+
+            # Bỏ qua window quá cũ (artifact từ startup burst) — chỉ áp dụng live mode
+            if not self.replay_mode:
+                age_s = time.time() - fw.timestamp
+                if age_s > 15.0:
+                    continue
 
             classify_time = time.time()
 
@@ -732,11 +861,18 @@ class ARPDetectionPipelineV2:
             final, vote_count = ensemble_vote(rule_pred, rf_pred,
                                               if_pred, ae_pred)
 
-            # ── Latency (chỉ tính khi phát hiện attack) ──
+            # ── Latency: chỉ tính cho lần phát hiện ĐẦU TIÊN ──
+            # Replay mode: dùng fw.timestamp (packet time) thay vì classify_time
             with self.anomaly_lock:
                 first_t = self.first_anomaly_time
-            if first_t and final == 1:
-                latency_ms = (classify_time - first_t) * 1000
+            if first_t and final == 1 and self.stats.get("total_alerts", 0) == 0:
+                if self.replay_mode:
+                    latency_ms = (fw.timestamp - first_t) * 1000
+                else:
+                    latency_ms = (classify_time - first_t) * 1000
+                self._first_detection_latency = latency_ms
+            elif hasattr(self, "_first_detection_latency") and final == 1:
+                latency_ms = self._first_detection_latency  # hiển thị latency lần đầu
             else:
                 latency_ms = 0.0
 
@@ -767,6 +903,28 @@ class ARPDetectionPipelineV2:
                 ae_pred, ae_score,
                 final, vote_count, latency_ms
             )
+
+            # ── Xuất CSV thu thập ──
+            if self.collect_file is not None:
+                label = self.force_label if self.force_label >= 0 else fw.window_label
+                duration = fw.timestamp - fw.window_start if fw.window_start > 0 else 0.0
+                self.collect_writer.writerow([
+                    round(fw.window_start, 3),
+                    round(fw.timestamp,    3),
+                    round(duration,        3),
+                    fw.packet_count,
+                    fw.F1_mac_change_count,
+                    fw.F2_arp_reply_rate,
+                    fw.F3_unsolicited_reply,
+                    fw.F4_unique_mac_per_ip,
+                    fw.F5_ip_mac_conflict_flag,
+                    fw.F6_time_delta_std,
+                    fw.F7_gratuitous_arp_count,
+                    fw.F8_packet_rate,
+                    label,
+                    float(label),
+                ])
+                self.collect_file.flush()
 
             # ── In status tổng mỗi 10 windows ──
             if self.window_counter % 10 == 0:
@@ -804,7 +962,7 @@ class ARPDetectionPipelineV2:
             print(f"  {'─'*40}")
             print(f"  ENSEMBLE    : 🔴 ATTACK  ({vote_count}/4 votes)")
             if latency_ms > 0:
-                print(f"  Latency     : {latency_ms:.1f} ms")
+                print(f"  Latency     : {latency_ms:.1f} ms  ← thời gian phát hiện lần đầu")
             print(f"  Features    : "
                   f"F2={fw.F2_arp_reply_rate:.2f} "
                   f"F3={fw.F3_unsolicited_reply} "
@@ -883,6 +1041,10 @@ class ARPDetectionPipelineV2:
         print(f"  False Positives    : {fp}")
         print(f"  Precision          : {precision:.3f}")
         print(f"  Log file           : {self.log_path}")
+        if self.collect_file:
+            self.collect_file.close()
+            self.collect_file = None
+            print(f"  Collect CSV        : {self.collect_csv}")
         print(f"{'═'*60}\n")
 
     # ──────────────────────────────────────────
@@ -898,7 +1060,7 @@ class ARPDetectionPipelineV2:
                               name="Thread-3-Classifier", daemon=True)
         return t1, t2, t3
 
-    def run_live(self, iface: str = "VMware Network Adapter VMnet1"):
+    def run_live(self, iface: str = "VMware Network Adapter VMnet1", duration: int = 0):
         print(f"\n{BOLD}{'═'*60}")
         print(f"  PIPELINE v2 — LIVE MODE")
         print(f"  Interface : {iface}")
@@ -910,9 +1072,14 @@ class ARPDetectionPipelineV2:
         )
         t1.start(); t2.start(); t3.start()
 
+        deadline = (time.time() + duration) if duration > 0 else None
+
         try:
             while not self.stop_event.is_set():
                 time.sleep(1)
+                if deadline and time.time() >= deadline:
+                    print(f"\n{YELLOW}[PIPELINE] Đã đủ {duration}s → dừng tự động...{RESET}")
+                    self.stop_event.set()
         except KeyboardInterrupt:
             print(f"\n{YELLOW}[PIPELINE] Ctrl+C → dừng gracefully...{RESET}")
             self.stop_event.set()
@@ -972,8 +1139,16 @@ def main():
                         help="Sliding window (giây), mặc định: 10")
     parser.add_argument("--step",   type=int,   default=20,
                         help="Trích xuất features mỗi N gói, mặc định: 20")
-    parser.add_argument("--speed",  type=float, default=0.0,
+    parser.add_argument("--speed",    type=float, default=0.0,
                         help="Tốc độ replay: 0=nhanh nhất, 1=thực tế")
+    parser.add_argument("--duration", type=int,   default=0,
+                        help="Tự dừng sau N giây (0=không giới hạn)")
+    parser.add_argument("--collect-csv", type=str, default="",
+                        dest="collect_csv",
+                        help="Xuất feature windows sang CSV để retrain (append mode)")
+    parser.add_argument("--force-label", type=int, choices=[-1, 0, 1], default=-1,
+                        dest="force_label",
+                        help="Ép nhãn: 0=NORMAL, 1=ATTACK, -1=tự động (mặc định)")
     args = parser.parse_args()
 
     pipeline = ARPDetectionPipelineV2(
@@ -981,12 +1156,16 @@ def main():
         log_path       = args.log,
         window_seconds = args.window,
         step_packets   = args.step,
+        collect_csv    = args.collect_csv,
+        force_label    = args.force_label,
+        replay_mode    = (args.mode == "replay"),
     )
 
     if args.mode == "live":
-        pipeline.run_live(iface=args.iface)
+        pipeline.run_live(iface=args.iface, duration=args.duration)
     else:
         pipeline.run_replay(csv_path=args.csv, speed=args.speed)
+
 
 
 if __name__ == "__main__":

@@ -115,7 +115,7 @@ class NumpyAutoencoder:
 # ══════════════════════════════════════════════
 # LOAD DATA & MODELS
 # ══════════════════════════════════════════════
-def load_everything(csv_path: str):
+def load_everything(csv_path: str, models_dir: str = "models"):
     """Load dataset, scaler và tất cả models đã train."""
     df = pd.read_csv(csv_path)
     X  = df[FEATURE_COLS].values.astype(float)
@@ -125,16 +125,16 @@ def load_everything(csv_path: str):
         X, y, test_size=0.2, random_state=42, stratify=y
     )
 
-    scaler         = joblib.load("scaler.pkl")
+    scaler         = joblib.load(os.path.join(models_dir, "scaler.pkl"))
     X_train_scaled = scaler.transform(X_train)
     X_test_scaled  = scaler.transform(X_test)
     X_train_normal = X_train_scaled[y_train == 0]
 
-    iso_model = joblib.load("model_isolation_forest.pkl")
-    rf_model  = joblib.load("model_random_forest.pkl")
-    ae_model  = NumpyAutoencoder.load("model_autoencoder.json")
+    iso_model = joblib.load(os.path.join(models_dir, "model_isolation_forest.pkl"))
+    rf_model  = joblib.load(os.path.join(models_dir, "model_random_forest.pkl"))
+    ae_model  = NumpyAutoencoder.load(os.path.join(models_dir, "model_autoencoder.json"))
 
-    with open("rule_config.json") as f:
+    with open(os.path.join(models_dir, "rule_config.json")) as f:
         rule_config = json.load(f)
 
     print(f"[INFO] Test set: {len(X_test)} samples "
@@ -644,7 +644,7 @@ def plot_metrics_comparison(df_metrics,
 # ══════════════════════════════════════════════
 # IN BẢNG SO SÁNH TỔNG KẾT
 # ══════════════════════════════════════════════
-def print_final_table(df_metrics):
+def print_final_table(df_metrics, results_dir: str = "results"):
     """In bảng so sánh cuối cùng dạng đẹp."""
     print(f"\n{'═'*75}")
     print(f"  6.2 BẢNG SO SÁNH KẾT QUẢ THỰC NGHIỆM")
@@ -668,20 +668,76 @@ def print_final_table(df_metrics):
     # Lưu CSV
     out_cols = ["Model","Precision","Recall","F1","FAR","AUC","Latency_ms",
                 "TP","FP","TN","FN"]
-    df_metrics[out_cols].to_csv("evaluation_results.csv", index=False)
-    print(f"\n  → Lưu bảng: evaluation_results.csv")
+    res_path = os.path.join(results_dir, "evaluation_results.csv")
+    df_metrics[out_cols].to_csv(res_path, index=False)
+    print(f"\n  → Lưu bảng: {res_path}")
 
 
 # ══════════════════════════════════════════════
 # MAIN
 # ══════════════════════════════════════════════
+def resolve_timeline_csv(main_csv: str) -> str:
+    """
+    Tìm CSV có cột window_start để vẽ chart_mac_timeline.
+
+    Thứ tự ưu tiên:
+      1. main_csv nếu đã có window_start
+      2. --timeline-csv nếu được truyền vào (xử lý trong main)
+      3. Tự động merge collected_normal.csv + collected_attack.csv
+         nằm cùng thư mục data/ với main_csv
+      4. None nếu không tìm được
+    """
+    df = pd.read_csv(main_csv, nrows=1)
+    if "window_start" in df.columns:
+        return main_csv
+
+    data_dir  = os.path.dirname(main_csv) or "data"
+    path_atk  = os.path.join(data_dir, "collected_attack.csv")
+    path_norm = os.path.join(data_dir, "collected_normal.csv")
+
+    parts = []
+    if os.path.exists(path_norm):
+        parts.append(pd.read_csv(path_norm))
+    if os.path.exists(path_atk):
+        parts.append(pd.read_csv(path_atk))
+
+    if not parts:
+        return None
+
+    merged = pd.concat(parts, ignore_index=True)
+
+    # Chuẩn hoá tên cột cho plot_mac_timeline
+    rename = {
+        "F3_unsolicited_reply_count": "F3_unsolicited_reply_count",  # already ok
+    }
+    merged = merged.rename(columns=rename)
+
+    out_path = os.path.join(data_dir, "_timeline_merged.csv")
+    merged.to_csv(out_path, index=False)
+    print(f"[INFO] Merge timeline CSV: {path_norm} + {path_atk} → {out_path} "
+          f"({len(merged)} rows)")
+    return out_path
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Phần 6: Đánh giá & vẽ biểu đồ so sánh models"
     )
-    parser.add_argument("--csv", type=str,
-                        default="arp_features.csv")
+    parser.add_argument("--csv",          type=str, default="data/arp_features.csv")
+    parser.add_argument("--timeline-csv", type=str, default="",
+                        dest="timeline_csv",
+                        help="CSV có cột window_start để vẽ chart_mac_timeline. "
+                             "Mặc định: tự tìm/merge từ collected_*.csv")
+    parser.add_argument("--models",  type=str, default="models",
+                        help="Thư mục chứa models đã train")
+    parser.add_argument("--charts",  type=str, default="charts",
+                        help="Thư mục lưu biểu đồ output")
+    parser.add_argument("--results", type=str, default="results",
+                        help="Thư mục lưu kết quả CSV")
     args = parser.parse_args()
+
+    os.makedirs(args.charts,  exist_ok=True)
+    os.makedirs(args.results, exist_ok=True)
 
     print(f"\n{'═'*65}")
     print(f"  PHẦN 6 — ĐÁNH GIÁ & SO SÁNH MODELS")
@@ -691,7 +747,7 @@ def main():
     (X_test_raw, X_test_scaled, y_test,
      X_train_raw, X_train_scaled, X_train_normal, y_train,
      iso_model, rf_model, ae_model,
-     rule_config, scaler) = load_everything(args.csv)
+     rule_config, scaler) = load_everything(args.csv, models_dir=args.models)
 
     # Predictions
     print("\n[INFO] Đang predict với tất cả models...")
@@ -702,33 +758,49 @@ def main():
 
     # Metrics
     df_metrics = compute_metrics(predictions, y_test)
-    print_final_table(df_metrics)
+    print_final_table(df_metrics, results_dir=args.results)
 
     # Vẽ biểu đồ
-    print(f"\n[INFO] Đang vẽ biểu đồ...")
+    print(f"\n[INFO] Đang vẽ biểu đồ vào: {args.charts}/")
 
-    plot_roc_curves(df_metrics, y_test)
-    plot_confusion_matrices(df_metrics, y_test)
-    plot_feature_importance(rf_model, scaler)
-    plot_latency_boxplot(df_metrics)
-    plot_mac_timeline(args.csv)
-    plot_metrics_comparison(df_metrics)
+    c = args.charts
+    plot_roc_curves(df_metrics, y_test,
+                    output=os.path.join(c, "chart_roc_curves.png"))
+    plot_confusion_matrices(df_metrics, y_test,
+                            output=os.path.join(c, "chart_confusion_matrices.png"))
+    plot_feature_importance(rf_model, scaler,
+                            output=os.path.join(c, "chart_feature_importance.png"))
+    plot_latency_boxplot(df_metrics,
+                         output=os.path.join(c, "chart_latency_boxplot.png"))
+
+    # ── chart_mac_timeline: tìm CSV có window_start ──
+    timeline_csv = args.timeline_csv if args.timeline_csv else \
+                   resolve_timeline_csv(args.csv)
+    if timeline_csv:
+        plot_mac_timeline(timeline_csv,
+                          output=os.path.join(c, "chart_mac_timeline.png"))
+    else:
+        print("[WARN] Không tìm được CSV có window_start "
+              "— bỏ qua chart_mac_timeline")
+
+    plot_metrics_comparison(df_metrics,
+                            output=os.path.join(c, "chart_metrics_comparison.png"))
 
     # Tổng kết files
-    charts = [
-        "chart_roc_curves.png",
-        "chart_confusion_matrices.png",
-        "chart_feature_importance.png",
-        "chart_latency_boxplot.png",
-        "chart_mac_timeline.png",
-        "chart_metrics_comparison.png",
-        "evaluation_results.csv",
+    output_files = [
+        os.path.join(c, "chart_roc_curves.png"),
+        os.path.join(c, "chart_confusion_matrices.png"),
+        os.path.join(c, "chart_feature_importance.png"),
+        os.path.join(c, "chart_latency_boxplot.png"),
+        os.path.join(c, "chart_mac_timeline.png"),
+        os.path.join(c, "chart_metrics_comparison.png"),
+        os.path.join(args.results, "evaluation_results.csv"),
     ]
 
     print(f"\n{'═'*65}")
     print(f"  ✅ PHẦN 6 HOÀN THÀNH — FILES ĐÃ TẠO:")
     print(f"{'═'*65}")
-    for f in charts:
+    for f in output_files:
         exists = "✅" if os.path.exists(f) else "❌"
         print(f"  {exists} {f}")
     print(f"{'═'*65}\n")

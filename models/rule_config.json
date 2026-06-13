@@ -1,10 +1,11 @@
 {
-  "max_observed_rate": 31.6917,
+  "max_observed_rate": 200.0,
+  "dynamic_scale": 1.0,
   "base_thresholds": {
     "mac_change": 3,
-    "unsolicited": 3,
+    "unsolicited": 5,
     "unique_mac": 2,
     "gratuitous": 2,
-    "reply_rate": 0.70
+    "reply_rate": 0.95
   }
 }
