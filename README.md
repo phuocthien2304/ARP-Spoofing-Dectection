@@ -113,7 +113,55 @@ python src\pipeline_v2.py `
 
 ---
 
-## Bước 8 — Tấn công từ Kali (để test)
+## Bước 8 — Đánh giá models & vẽ biểu đồ
+
+```powershell
+python src\evaluate_models.py `
+  --csv data\arp_features_merged.csv `
+  --models models `
+  --charts charts `
+  --results results
+```
+
+Kết quả — 6 biểu đồ lưu trong `charts\`:
+
+```
+charts\chart_roc_curves.png
+charts\chart_confusion_matrices.png
+charts\chart_feature_importance.png
+charts\chart_latency_boxplot.png
+charts\chart_mac_timeline.png          ← timeline Normal vs Attack
+charts\chart_metrics_comparison.png
+results\evaluation_results.csv
+```
+
+---
+
+## Bước 9 — Mở Dashboard real-time (Streamlit)
+
+> **Lưu ý Windows:** `streamlit` không tự có trong PATH, dùng `python -m streamlit`
+
+```powershell
+# Terminal 1: chạy pipeline sinh log
+python src\pipeline_v2.py `
+  --mode replay `
+  --csv data\arp_dataset_raw.csv `
+  --models models `
+  --log logs\replay_log.jsonl `
+  --step 5
+
+# Terminal 2: mở dashboard
+python -m streamlit run src\dashboard.py
+```
+
+Dashboard tự động đọc `logs\ipmac_state.json` (cập nhật mỗi 2s) và hiển thị:
+- Bảng IP–MAC live — tô đỏ IP bị ARP Spoofing
+- Model scores theo thời gian
+- Lịch sử alert 24h
+
+---
+
+## Bước 10 — Tấn công từ Kali (để test live)
 
 Mở terminal Kali, chạy 2 lệnh sau:
 
