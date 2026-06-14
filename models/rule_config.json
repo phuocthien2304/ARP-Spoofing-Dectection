@@ -2,10 +2,17 @@
   "max_observed_rate": 200.0,
   "dynamic_scale": 1.0,
   "base_thresholds": {
-    "mac_change": 1,
-    "unsolicited": 2,
+    "mac_change": 2,
+    "unsolicited": 5,
     "unique_mac": 2,
-    "gratuitous": 2,
-    "reply_rate": 0.4
+    "gratuitous": 3,
+    "reply_rate": 0.7
+  },
+  "model_thresholds": {
+    "rule_min_triggers": 2,
+    "rf_score": 0.5,
+    "if_score": 0.5,
+    "ae_score": -1.0,
+    "ensemble_min_votes": 3
   }
 }

@@ -341,16 +341,10 @@ with st.sidebar:
 
     st.markdown("---")
     st.subheader("🧵 Trạng thái Threads")
-    col1, col2 = st.columns(2)
-    col1.markdown("Thread 1<br>Sniffer",    unsafe_allow_html=True)
-    col2.markdown('<span class="badge-running">RUNNING</span>',
-                  unsafe_allow_html=True)
-    col1.markdown("Thread 2<br>Updater",    unsafe_allow_html=True)
-    col2.markdown('<span class="badge-running">RUNNING</span>',
-                  unsafe_allow_html=True)
-    col1.markdown("Thread 3<br>Classifier", unsafe_allow_html=True)
-    col2.markdown('<span class="badge-running">RUNNING</span>',
-                  unsafe_allow_html=True)
+    for name in [("Thread 1", "Sniffer"), ("Thread 2", "Updater"), ("Thread 3", "Classifier")]:
+        c1, c2 = st.columns(2)
+        c1.markdown(f"{name[0]}<br>{name[1]}", unsafe_allow_html=True)
+        c2.markdown('<span class="badge-running">RUNNING</span>', unsafe_allow_html=True)
 
     st.markdown("---")
     st.caption(f"🕐 {datetime.now().strftime('%H:%M:%S')}")

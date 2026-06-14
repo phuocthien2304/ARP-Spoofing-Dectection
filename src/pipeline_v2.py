@@ -248,6 +248,7 @@ class RealRuleBasedModel:
     """
     Rule-Based dùng rule_config.json (ngưỡng đã tối ưu).
     Ngưỡng động: threshold = base × (1 + load_factor × dynamic_scale)
+    Hot-reload: mỗi predict() tự đọc lại rule_config.json nếu file thay đổi.
     """
     def __init__(self, config: dict):
         self.config = config
@@ -260,9 +261,41 @@ class RealRuleBasedModel:
             "gratuitous" : 1,
             "reply_rate" : 0.70,
         })
+        # Hot-reload: đường dẫn file config và mtime lần đọc cuối
+        self._config_path: str = ""
+        self._config_mtime: float = 0.0
+
+    def set_config_path(self, path: str):
+        """Gọi sau __init__ để bật hot-reload."""
+        self._config_path = path
+        try:
+            self._config_mtime = os.path.getmtime(path)
+        except OSError:
+            pass
+
+    def _hot_reload(self):
+        """Reload rule_config.json nếu file vừa thay đổi."""
+        if not self._config_path:
+            return
+        try:
+            mtime = os.path.getmtime(self._config_path)
+        except OSError:
+            return
+        if mtime <= self._config_mtime:
+            return
+        try:
+            with open(self._config_path, "r") as f:
+                cfg = json.load(f)
+            self.dynamic_scale = cfg.get("dynamic_scale", self.dynamic_scale)
+            self.base   = cfg.get("base_thresholds", self.base)
+            self.config = cfg  # cập nhật toàn bộ để rule_min_triggers có hiệu lực
+            self._config_mtime = mtime
+        except Exception:
+            pass
 
     def predict(self, fw: FeatureWindow) -> Tuple[int, float]:
         """Returns (prediction, score)"""
+        self._hot_reload()
         # Cập nhật max rate để tính load factor
         self.max_observed_rate = max(self.max_observed_rate,
                                      fw.F8_packet_rate, 1.0)
@@ -286,7 +319,9 @@ class RealRuleBasedModel:
         if fw.F5_ip_mac_conflict_flag == 1                       : triggered += 1
 
         score      = triggered / total_rules
-        prediction = 1 if triggered >= 2 else 0
+        # Đọc min_triggers từ model_thresholds nếu có (hot-reload đã cập nhật)
+        min_triggers = self.config.get("model_thresholds", {}).get("rule_min_triggers", 2)
+        prediction = 1 if triggered >= min_triggers else 0
         return prediction, round(score, 3)
 
 
@@ -297,10 +332,10 @@ class RealRandomForest:
         self.model  = model
         self.loader = loader
 
-    def predict(self, fw: FeatureWindow) -> Tuple[int, float]:
-        X = self.loader.transform(fw)
-        pred  = int(self.model.predict(X)[0])
+    def predict(self, fw: FeatureWindow, threshold: float = 0.5) -> Tuple[int, float]:
+        X     = self.loader.transform(fw)
         proba = float(self.model.predict_proba(X)[0][1])  # P(attack)
+        pred  = 1 if proba >= threshold else 0
         return pred, round(proba, 3)
 
 
@@ -315,18 +350,13 @@ class RealIsolationForest:
         self.model  = model
         self.loader = loader
 
-    def predict(self, fw: FeatureWindow) -> Tuple[int, float]:
+    def predict(self, fw: FeatureWindow, threshold: float = 0.5) -> Tuple[int, float]:
         X         = self.loader.transform(fw)
         raw_score = float(self.model.score_samples(X)[0])
-        offset    = float(self.model.offset_)   # ngưỡng quyết định của sklearn
-        # Chuẩn hóa tương đối với offset_:
-        #   raw_score == offset  → norm = 0.5  (ranh giới)
-        #   raw_score << offset  → norm → 1.0  (rất bất thường)
-        #   raw_score >> offset  → norm → 0.0  (rất bình thường)
+        offset    = float(self.model.offset_)
         spread    = max(0.05, abs(offset) * 0.5)
         norm_score = max(0.0, min(1.0, 0.5 + (offset - raw_score) / (2 * spread)))
-        # Hạ ngưỡng nhẹ (+0.05) để nhạy hơn trong môi trường VMware throttled
-        pred = 1 if raw_score < (offset + 0.05) else 0
+        pred = 1 if norm_score >= threshold else 0
         return pred, round(norm_score, 3)
 
 
@@ -368,12 +398,14 @@ class RealAutoencoder:
                 current = z               # output: linear
         return current
 
-    def predict(self, fw: FeatureWindow) -> Tuple[int, float]:
+    def predict(self, fw: FeatureWindow, threshold: float = -1.0) -> Tuple[int, float]:
         X     = self.loader.transform(fw)
         recon = self._reconstruct(X)
         error = float(np.mean((X - recon) ** 2))
-        pred  = 1 if error >= self.threshold else 0
-        norm  = min(error / max(self.threshold * 2, 1e-9), 1.0)
+        # Dùng threshold ngoài nếu được truyền vào, ngược lại dùng threshold từ model
+        thr   = threshold if threshold >= 0 else self.threshold
+        pred  = 1 if error >= thr else 0
+        norm  = min(error / max(thr * 2, 1e-9), 1.0)
         return pred, round(norm, 3)
 
 
@@ -498,13 +530,19 @@ class ARPDetectionPipelineV2:
                  step_packets  : int   = 20,
                  collect_csv   : str   = "",
                  force_label   : int   = -1,
-                 replay_mode   : bool  = False):
+                 replay_mode   : bool  = False,
+                 disable_rule  : bool  = False,
+                 detector      : str   = "ensemble"):
+        self.disable_rule = disable_rule
+        self.detector     = detector
 
         # ── Load models ──
         self.loader = ModelLoader(models_dir)
 
         # ── Khởi tạo model wrappers ──
         self.rule_model = RealRuleBasedModel(self.loader.rule_config)
+        rule_path = os.path.join(models_dir, "rule_config.json")
+        self.rule_model.set_config_path(rule_path)
 
         self.rf_model = (
             RealRandomForest(self.loader.rf_model, self.loader)
@@ -837,29 +875,53 @@ class ARPDetectionPipelineV2:
             classify_time = time.time()
 
             # ── Rule-Based ──
-            rule_pred, rule_score = self.rule_model.predict(fw)
+            if self.disable_rule:
+                rule_pred, rule_score = 0, 0.0
+            else:
+                rule_pred, rule_score = self.rule_model.predict(fw)
+
+            # Đọc model_thresholds từ rule_config (hot-reload)
+            _mt         = self.rule_model.config.get("model_thresholds", {})
+            _rf_thr     = float(_mt.get("rf_score",  0.5))
+            _if_thr     = float(_mt.get("if_score",  0.5))
+            _ae_thr     = float(_mt.get("ae_score",  -1.0))
+            _min_votes  = int(_mt.get("ensemble_min_votes", 3))
 
             # ── Random Forest ──
             if self.rf_model:
-                rf_pred, rf_score = self.rf_model.predict(fw)
+                rf_pred, rf_score = self.rf_model.predict(fw, threshold=_rf_thr)
             else:
                 rf_pred, rf_score = 0, 0.0
 
             # ── Isolation Forest ──
             if self.if_model:
-                if_pred, if_score = self.if_model.predict(fw)
+                if_pred, if_score = self.if_model.predict(fw, threshold=_if_thr)
             else:
                 if_pred, if_score = 0, 0.0
 
             # ── Autoencoder ──
             if self.ae_model:
-                ae_pred, ae_score = self.ae_model.predict(fw)
+                ae_pred, ae_score = self.ae_model.predict(fw, threshold=_ae_thr)
             else:
                 ae_pred, ae_score = 0, 0.0
 
-            # ── Ensemble voting (4 models, ≥2 → ATTACK) ──
-            final, vote_count = ensemble_vote(rule_pred, rf_pred,
-                                              if_pred, ae_pred)
+            # ── Quyết định cuối cùng theo --detector ──
+            if self.detector == "rule":
+                final, vote_count = rule_pred, 1 if rule_pred else 0
+            elif self.detector == "rf":
+                final, vote_count = rf_pred, 1 if rf_pred else 0
+            elif self.detector == "if":
+                final, vote_count = if_pred, 1 if if_pred else 0
+            elif self.detector == "ae":
+                final, vote_count = ae_pred, 1 if ae_pred else 0
+            elif self.disable_rule:
+                ai_votes = rf_pred + if_pred + ae_pred
+                final = 1 if ai_votes >= 2 else 0
+                vote_count = ai_votes
+            else:
+                votes = rule_pred + rf_pred + if_pred + ae_pred
+                final = 1 if (votes >= _min_votes and rule_pred == 1) else 0
+                vote_count = votes
 
             # ── Latency: chỉ tính cho lần phát hiện ĐẦU TIÊN ──
             # Replay mode: dùng fw.timestamp (packet time) thay vì classify_time
@@ -1149,6 +1211,12 @@ def main():
     parser.add_argument("--force-label", type=int, choices=[-1, 0, 1], default=-1,
                         dest="force_label",
                         help="Ép nhãn: 0=NORMAL, 1=ATTACK, -1=tự động (mặc định)")
+    parser.add_argument("--disable-rule", action="store_true", default=False,
+                        dest="disable_rule",
+                        help="Tắt Rule-Based — chỉ dùng AI (IF + RF + AE) để phát hiện")
+    parser.add_argument("--detector", type=str, default="ensemble",
+                        choices=["ensemble", "rule", "rf", "if", "ae"],
+                        help="Chọn model phát hiện: ensemble/rule/rf/if/ae (mặc định: ensemble)")
     args = parser.parse_args()
 
     pipeline = ARPDetectionPipelineV2(
@@ -1159,6 +1227,8 @@ def main():
         collect_csv    = args.collect_csv,
         force_label    = args.force_label,
         replay_mode    = (args.mode == "replay"),
+        disable_rule   = args.disable_rule,
+        detector       = args.detector,
     )
 
     if args.mode == "live":
