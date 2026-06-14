@@ -74,7 +74,8 @@ st.markdown("""
     background:#f0fff4; border:2px solid #2ecc71; border-radius:10px;
     padding:14px 18px; margin:6px 0;
 }
-.normal-box h4 { color:#27ae60; margin:0; }
+.normal-box h4 { color:#27ae60; margin:0 0 6px 0; }
+.normal-box p  { color:#333; margin:2px 0; font-size:.88em; }
 
 @keyframes pulse {
     0%   { box-shadow:0 0 0 0 rgba(231,76,60,.4); }
@@ -732,34 +733,31 @@ with st.expander("🔬 Features (window cuối)", expanded=False):
             )
             st.plotly_chart(fig2, use_container_width=True)
 
-with st.container():
-    st.subheader("📋 Alerts gần đây")
-
 st.subheader("📋 Alerts gần đây")
 if not df.empty:
-        alerts_df = df[df["final_verdict"]==1].tail(8)
-        if alerts_df.empty:
-            st.success("✅ Không có alert — mạng bình thường")
-        else:
-            for _, row in alerts_df.iloc[::-1].iterrows():
-                dt_str = row["datetime"].strftime("%H:%M:%S") \
-                         if hasattr(row["datetime"],"strftime") else str(row["datetime"])[:19]
-                ms_r   = row.get("model_scores", {})
-                lat    = float(row.get("latency_ms", 0))
-                feats_r= row.get("features", {})
-                f2 = feats_r.get("F2",0) if isinstance(feats_r,dict) else 0
-                f3 = feats_r.get("F3",0) if isinstance(feats_r,dict) else 0
-                votes_r = sum(
-                    ms_r.get(m,{}).get("pred",0) if isinstance(ms_r.get(m),dict) else 0
-                    for m in ("rule_based","random_forest","isolation_forest","autoencoder")
-                )
-                st.markdown(f"""
-                <div class="alert-box">
-                    <h4>🔴 ATTACK [{dt_str}] — {votes_r}/4 votes</h4>
-                    <p>F2(reply_rate)={f2:.3f} | F3={f3}</p>
-                    <p>⏱️ Latency: {lat:.1f} ms</p>
-                </div>
-                """, unsafe_allow_html=True)
+    alerts_df = df[df["final_verdict"]==1].tail(8)
+    if alerts_df.empty:
+        st.success("✅ Không có alert — mạng bình thường")
+    else:
+        for _, row in alerts_df.iloc[::-1].iterrows():
+            dt_str = row["datetime"].strftime("%H:%M:%S") \
+                     if hasattr(row["datetime"],"strftime") else str(row["datetime"])[:19]
+            ms_r   = row.get("model_scores", {})
+            lat    = float(row.get("latency_ms", 0))
+            feats_r= row.get("features", {})
+            f2 = feats_r.get("F2",0) if isinstance(feats_r,dict) else 0
+            f3 = feats_r.get("F3",0) if isinstance(feats_r,dict) else 0
+            votes_r = sum(
+                ms_r.get(m,{}).get("pred",0) if isinstance(ms_r.get(m),dict) else 0
+                for m in ("rule_based","random_forest","isolation_forest","autoencoder")
+            )
+            st.markdown(f"""
+            <div class="alert-box">
+                <h4>🔴 ATTACK [{dt_str}] — {votes_r}/4 votes</h4>
+                <p>F2(reply_rate)={f2:.3f} | F3={f3}</p>
+                <p>⏱️ Latency: {lat:.1f} ms</p>
+            </div>
+            """, unsafe_allow_html=True)
 else:
     st.info("Chưa có log (chờ window đầu tiên)")
 
