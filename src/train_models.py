@@ -1,16 +1,3 @@
-"""
-╔══════════════════════════════════════════════════════════════╗
-║  PHẦN 5 — CÁC MÔ HÌNH PHÁT HIỆN AI                        ║
-║  5.1 Rule-Based Baseline (ngưỡng động)                     ║
-║  5.2 Isolation Forest (unsupervised)                       ║
-║  5.3 Random Forest    (supervised)                         ║
-║  5.4 Autoencoder      (deep learning - numpy thuần)        ║
-║  5.5 Ensemble         (majority voting)                    ║
-╚══════════════════════════════════════════════════════════════╝
-
-Cách dùng:
-    python train_models.py --csv arp_features.csv
-"""
 
 import argparse
 import json
